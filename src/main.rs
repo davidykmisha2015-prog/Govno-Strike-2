@@ -1,5 +1,8 @@
 mod audio;
 mod buy_menu;
+mod config;
+mod discord_auth;
+mod discord_config;
 mod dummy;
 mod hud;
 mod lobby;
@@ -40,9 +43,11 @@ fn main() {
             settings::SettingsPlugin,
             lobby::LobbyPlugin,
             profile::ProfilePlugin,
+            discord_auth::DiscordAuthPlugin,
             menu::MenuPlugin,
             buy_menu::BuyMenuPlugin,
             audio::AudioAssetsPlugin,
+            config::ConfigPlugin,
             map::MapPlugin,
             player::PlayerPlugin,
             dummy::DummyPlugin,

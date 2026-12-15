@@ -14,10 +14,80 @@ impl Plugin for AudioAssetsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<MenuMusicState>()
             .init_resource::<MusicPickerState>()
-            .add_systems(Startup, generate_sound_effects)
+            .init_resource::<SoundEffects>()
+            .init_resource::<SfxPickerState>()
             .add_systems(OnEnter(GameState::MainMenu), start_menu_music)
             .add_systems(OnExit(GameState::MainMenu), stop_menu_music)
-            .add_systems(Update, poll_music_picker);
+            .add_systems(Update, (poll_music_picker, poll_sfx_picker));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum SfxSlot {
+    UspSilenced = 0,
+    UspLoud = 1,
+    GlockShot = 2,
+    Ak47Shot = 3,
+    AwpShot = 4,
+    HitBody = 5,
+    HitHead = 6,
+    Reload = 7,
+}
+
+impl SfxSlot {
+    pub const COUNT: usize = 8;
+
+    pub const ALL: [SfxSlot; Self::COUNT] = [
+        SfxSlot::UspSilenced,
+        SfxSlot::UspLoud,
+        SfxSlot::GlockShot,
+        SfxSlot::Ak47Shot,
+        SfxSlot::AwpShot,
+        SfxSlot::HitBody,
+        SfxSlot::HitHead,
+        SfxSlot::Reload,
+    ];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SfxSlot::UspSilenced => "USP-S (глушник)",
+            SfxSlot::UspLoud => "USP-S (без глушника)",
+            SfxSlot::GlockShot => "Glock-17",
+            SfxSlot::Ak47Shot => "AK-47",
+            SfxSlot::AwpShot => "AWP",
+            SfxSlot::HitBody => "Влучання (тіло)",
+            SfxSlot::HitHead => "Хедшот (голова)",
+            SfxSlot::Reload => "Перезарядка",
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+pub struct SfxPickerState {
+    receiver: Option<Mutex<Receiver<(SfxSlot, Option<PathBuf>)>>>,
+}
+
+impl SfxPickerState {
+    pub fn is_busy(&self) -> bool {
+        self.receiver.is_some()
+    }
+
+    pub fn open_dialog(&mut self, slot: SfxSlot) {
+        if self.receiver.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.receiver = Some(Mutex::new(rx));
+
+        let title = format!("Обери звук для: {}", slot.label());
+        std::thread::spawn(move || {
+            let picked = pick_audio_file_linux(&title);
+            let _ = tx.send((slot, picked));
+        });
     }
 }
 
@@ -30,6 +100,7 @@ pub struct MenuMusicState {
     pub default_handle: Option<Handle<AudioSource>>,
     pub default_label: String,
     pub file_label: String,
+    pub custom_path: Option<PathBuf>,
     pub status_msg: String,
 }
 
@@ -44,6 +115,7 @@ impl FromWorld for MenuMusicState {
                 default_handle: Some(h),
                 default_label: label.clone(),
                 file_label: label,
+                custom_path: None,
                 status_msg: String::new(),
             }
         } else {
@@ -52,6 +124,7 @@ impl FromWorld for MenuMusicState {
                 default_handle: None,
                 default_label: "немає файлу".into(),
                 file_label: "немає файлу".into(),
+                custom_path: None,
                 status_msg: String::new(),
             }
         }
@@ -76,18 +149,19 @@ impl MusicPickerState {
         self.receiver = Some(Mutex::new(rx));
 
         std::thread::spawn(move || {
-            let picked = pick_music_file_linux();
+            let picked = pick_audio_file_linux("Обери музику для меню Govno-Strike 2");
             let _ = tx.send(picked);
         });
     }
 }
 
-fn pick_music_file_linux() -> Option<PathBuf> {
+fn pick_audio_file_linux(title: &str) -> Option<PathBuf> {
+    let title_arg = format!("--title={}", title);
     if let Ok(output) = Command::new("zenity")
         .args([
             "--file-selection",
-            "--title=Обери музику для меню Govno-Strike 2",
-            "--file-filter=Музика (MP3, OGG, WAV) | *.mp3 *.ogg *.wav *.MP3 *.OGG *.WAV",
+            &title_arg,
+            "--file-filter=Аудіо (MP3, OGG, WAV) | *.mp3 *.ogg *.wav *.MP3 *.OGG *.WAV",
             "--file-filter=Усі файли | *",
         ])
         .output()
@@ -208,6 +282,7 @@ fn poll_music_picker(
                 .unwrap_or_else(|| path.display().to_string());
             music_state.handle = Some(handle);
             music_state.file_label = name;
+            music_state.custom_path = Some(path);
             music_state.status_msg = "Музику оновлено!".into();
             if *state.get() == GameState::MainMenu {
                 restart_menu_music(&mut commands, &music_state, &settings, &existing);
@@ -270,9 +345,141 @@ pub struct SoundEffects {
     pub hit_head: Handle<AudioSource>,
     pub dry_fire: Handle<AudioSource>,
     pub reload: Handle<AudioSource>,
+    defaults: [Handle<AudioSource>; SfxSlot::COUNT],
+    labels: [String; SfxSlot::COUNT],
+    custom_flags: [bool; SfxSlot::COUNT],
+    custom_paths: [Option<PathBuf>; SfxSlot::COUNT],
+    pub status_msg: String,
 }
 
-fn generate_sound_effects(mut commands: Commands, mut audio_assets: ResMut<Assets<AudioSource>>) {
+impl SoundEffects {
+    pub fn handle_for(&self, slot: SfxSlot) -> Handle<AudioSource> {
+        match slot {
+            SfxSlot::UspSilenced => self.usp_silenced.clone(),
+            SfxSlot::UspLoud => self.usp_loud.clone(),
+            SfxSlot::GlockShot => self.glock_shot.clone(),
+            SfxSlot::Ak47Shot => self.ak47_shot.clone(),
+            SfxSlot::AwpShot => self.awp_shot.clone(),
+            SfxSlot::HitBody => self.hit_body.clone(),
+            SfxSlot::HitHead => self.hit_head.clone(),
+            SfxSlot::Reload => self.reload.clone(),
+        }
+    }
+
+    fn slot_mut(&mut self, slot: SfxSlot) -> &mut Handle<AudioSource> {
+        match slot {
+            SfxSlot::UspSilenced => &mut self.usp_silenced,
+            SfxSlot::UspLoud => &mut self.usp_loud,
+            SfxSlot::GlockShot => &mut self.glock_shot,
+            SfxSlot::Ak47Shot => &mut self.ak47_shot,
+            SfxSlot::AwpShot => &mut self.awp_shot,
+            SfxSlot::HitBody => &mut self.hit_body,
+            SfxSlot::HitHead => &mut self.hit_head,
+            SfxSlot::Reload => &mut self.reload,
+        }
+    }
+
+    pub fn set_custom(
+        &mut self,
+        slot: SfxSlot,
+        handle: Handle<AudioSource>,
+        file_name: String,
+        path: Option<PathBuf>,
+    ) {
+        *self.slot_mut(slot) = handle;
+        self.labels[slot.index()] = file_name.clone();
+        self.custom_flags[slot.index()] = true;
+        self.custom_paths[slot.index()] = path;
+        self.status_msg = format!("{}: {}", slot.label(), file_name);
+    }
+
+    pub fn reset_slot(&mut self, slot: SfxSlot) {
+        let def = self.defaults[slot.index()].clone();
+        *self.slot_mut(slot) = def;
+        self.labels[slot.index()] = "стандартний".into();
+        self.custom_flags[slot.index()] = false;
+        self.custom_paths[slot.index()] = None;
+        self.status_msg = format!("{}: скинуто на стандартний", slot.label());
+    }
+
+    pub fn reset_all(&mut self) {
+        for slot in SfxSlot::ALL {
+            let def = self.defaults[slot.index()].clone();
+            *self.slot_mut(slot) = def;
+            self.labels[slot.index()] = "стандартний".into();
+            self.custom_flags[slot.index()] = false;
+            self.custom_paths[slot.index()] = None;
+        }
+        self.status_msg = "Усі звуки скинуто на стандартні".into();
+    }
+
+    pub fn label_for(&self, slot: SfxSlot) -> &str {
+        &self.labels[slot.index()]
+    }
+
+    pub fn is_custom(&self, slot: SfxSlot) -> bool {
+        self.custom_flags[slot.index()]
+    }
+
+    pub fn custom_path_for(&self, slot: SfxSlot) -> Option<&Path> {
+        self.custom_paths[slot.index()].as_deref()
+    }
+}
+
+fn poll_sfx_picker(
+    mut commands: Commands,
+    mut picker: ResMut<SfxPickerState>,
+    mut sounds: ResMut<SoundEffects>,
+    mut audio_assets: ResMut<Assets<AudioSource>>,
+) {
+    let result = if let Some(ref rx_mutex) = picker.receiver {
+        if let Ok(rx) = rx_mutex.lock() {
+            match rx.try_recv() {
+                Ok(val) => Some(val),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => Some((SfxSlot::Ak47Shot, None)),
+            }
+        } else {
+            None
+        }
+    } else {
+        return;
+    };
+
+    let Some((slot, picked_opt)) = result else {
+        return;
+    };
+    picker.receiver = None;
+
+    let Some(path) = picked_opt else {
+        return;
+    };
+
+    match load_custom_audio(&path) {
+        Ok(source) => {
+            let handle = audio_assets.add(source);
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            sounds.set_custom(slot, handle.clone(), name, Some(path));
+            // Одразу програємо коротке прев'ю обраного звуку
+            commands.spawn((AudioPlayer::new(handle), PlaybackSettings::DESPAWN));
+        }
+        Err(err) => {
+            sounds.status_msg = format!("Помилка ({}): {}", slot.label(), err);
+        }
+    }
+}
+
+impl FromWorld for SoundEffects {
+    fn from_world(world: &mut World) -> Self {
+        let mut audio_assets = world.resource_mut::<Assets<AudioSource>>();
+        build_default_sound_effects(&mut audio_assets)
+    }
+}
+
+fn build_default_sound_effects(audio_assets: &mut Assets<AudioSource>) -> SoundEffects {
     let sample_rate = 44100u32;
 
     // 1. USP-S із глушником: короткий сухий "пш-тк"
@@ -386,38 +593,63 @@ fn generate_sound_effects(mut commands: Commands, mut audio_assets: ResMut<Asset
         (click1 + click2) * 0.65
     });
 
-    commands.insert_resource(SoundEffects {
-        usp_silenced: audio_assets.add(AudioSource {
-            bytes: Arc::from(usp_silenced.into_boxed_slice()),
-        }),
-        usp_loud: audio_assets.add(AudioSource {
-            bytes: Arc::from(usp_loud.into_boxed_slice()),
-        }),
-        glock_shot: audio_assets.add(AudioSource {
-            bytes: Arc::from(glock_shot.into_boxed_slice()),
-        }),
-        ak47_shot: audio_assets.add(AudioSource {
-            bytes: Arc::from(ak47_shot.into_boxed_slice()),
-        }),
-        awp_shot: audio_assets.add(AudioSource {
-            bytes: Arc::from(awp_shot.into_boxed_slice()),
-        }),
-        scope_zoom: audio_assets.add(AudioSource {
-            bytes: Arc::from(scope_zoom.into_boxed_slice()),
-        }),
-        hit_body: audio_assets.add(AudioSource {
-            bytes: Arc::from(hit_body.into_boxed_slice()),
-        }),
-        hit_head: audio_assets.add(AudioSource {
-            bytes: Arc::from(hit_head.into_boxed_slice()),
-        }),
-        dry_fire: audio_assets.add(AudioSource {
-            bytes: Arc::from(dry_fire.into_boxed_slice()),
-        }),
-        reload: audio_assets.add(AudioSource {
-            bytes: Arc::from(reload.into_boxed_slice()),
-        }),
+    let usp_silenced_h = audio_assets.add(AudioSource {
+        bytes: Arc::from(usp_silenced.into_boxed_slice()),
     });
+    let usp_loud_h = audio_assets.add(AudioSource {
+        bytes: Arc::from(usp_loud.into_boxed_slice()),
+    });
+    let glock_shot_h = audio_assets.add(AudioSource {
+        bytes: Arc::from(glock_shot.into_boxed_slice()),
+    });
+    let ak47_shot_h = audio_assets.add(AudioSource {
+        bytes: Arc::from(ak47_shot.into_boxed_slice()),
+    });
+    let awp_shot_h = audio_assets.add(AudioSource {
+        bytes: Arc::from(awp_shot.into_boxed_slice()),
+    });
+    let scope_zoom_h = audio_assets.add(AudioSource {
+        bytes: Arc::from(scope_zoom.into_boxed_slice()),
+    });
+    let hit_body_h = audio_assets.add(AudioSource {
+        bytes: Arc::from(hit_body.into_boxed_slice()),
+    });
+    let hit_head_h = audio_assets.add(AudioSource {
+        bytes: Arc::from(hit_head.into_boxed_slice()),
+    });
+    let dry_fire_h = audio_assets.add(AudioSource {
+        bytes: Arc::from(dry_fire.into_boxed_slice()),
+    });
+    let reload_h = audio_assets.add(AudioSource {
+        bytes: Arc::from(reload.into_boxed_slice()),
+    });
+
+    SoundEffects {
+        defaults: [
+            usp_silenced_h.clone(),
+            usp_loud_h.clone(),
+            glock_shot_h.clone(),
+            ak47_shot_h.clone(),
+            awp_shot_h.clone(),
+            hit_body_h.clone(),
+            hit_head_h.clone(),
+            reload_h.clone(),
+        ],
+        labels: std::array::from_fn(|_| "стандартний".into()),
+        custom_flags: [false; SfxSlot::COUNT],
+        custom_paths: std::array::from_fn(|_| None),
+        status_msg: "Підтримує MP3, OGG, WAV — натисни ТЕСТ, щоб послухати".into(),
+        usp_silenced: usp_silenced_h,
+        usp_loud: usp_loud_h,
+        glock_shot: glock_shot_h,
+        ak47_shot: ak47_shot_h,
+        awp_shot: awp_shot_h,
+        scope_zoom: scope_zoom_h,
+        hit_body: hit_body_h,
+        hit_head: hit_head_h,
+        dry_fire: dry_fire_h,
+        reload: reload_h,
+    }
 }
 
 /// Генерує 16-бітний моно PCM WAV-файл у пам'яті без зовнішніх залежностей.
@@ -483,5 +715,29 @@ mod tests {
             };
             let _decoder = source.decoder();
         }
+    }
+
+    #[test]
+    fn custom_sfx_override_and_reset_work() {
+        let mut assets = Assets::<AudioSource>::default();
+        let mut sfx = build_default_sound_effects(&mut assets);
+        let default_ak = sfx.ak47_shot.clone();
+        assert!(!sfx.is_custom(SfxSlot::Ak47Shot));
+
+        let custom = assets.add(AudioSource {
+            bytes: Arc::from(make_wav(44100, 0.02, |_, _| 0.1).into_boxed_slice()),
+        });
+        sfx.set_custom(SfxSlot::Ak47Shot, custom.clone(), "meme.wav".into(), None);
+        assert_eq!(sfx.ak47_shot, custom);
+        assert!(sfx.is_custom(SfxSlot::Ak47Shot));
+        assert_eq!(sfx.label_for(SfxSlot::Ak47Shot), "meme.wav");
+
+        sfx.reset_slot(SfxSlot::Ak47Shot);
+        assert_eq!(sfx.ak47_shot, default_ak);
+        assert!(!sfx.is_custom(SfxSlot::Ak47Shot));
+
+        sfx.set_custom(SfxSlot::AwpShot, custom, "awp_rofl.mp3".into(), None);
+        sfx.reset_all();
+        assert!(!sfx.is_custom(SfxSlot::AwpShot));
     }
 }

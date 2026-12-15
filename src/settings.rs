@@ -225,6 +225,8 @@ pub struct GameSettings {
     pub hud_show_ammo: bool,
     pub hud_show_hints: bool,
     pub hud_show_crosshair: bool,
+    /// Статичний приціл (не розширюється від руху, стрибків і віддачі)
+    pub crosshair_static: bool,
     pub show_nametags: bool,
     /// Нормалізовані позиції (0.0..1.0) кожного перетягуваного блоку HUD
     pub hud_positions: [[f32; 2]; HudBlock::COUNT],
@@ -259,6 +261,7 @@ impl Default for GameSettings {
             hud_show_ammo: true,
             hud_show_hints: true,
             hud_show_crosshair: true,
+            crosshair_static: false,
             show_nametags: true,
             hud_positions: HudBlock::all_default_positions(),
             snow_enabled: false,
@@ -406,6 +409,7 @@ pub struct MenuLogoState {
     pub handle: Handle<Image>,
     pub default_handle: Handle<Image>,
     pub file_label: String,
+    pub custom_path: Option<PathBuf>,
     pub status_msg: String,
 }
 
@@ -481,6 +485,7 @@ impl FromWorld for MenuLogoState {
             handle: default_handle.clone(),
             default_handle,
             file_label: "resources/logo.png".into(),
+            custom_path: None,
             status_msg: String::new(),
         }
     }
@@ -523,6 +528,7 @@ fn poll_logo_picker(
                 .unwrap_or_else(|| path.display().to_string());
             logo_state.handle = handle;
             logo_state.file_label = name;
+            logo_state.custom_path = Some(path);
             logo_state.status_msg = "Картинку оновлено!".into();
         }
         Err(err) => {
@@ -794,6 +800,7 @@ mod tests {
         s.sound_enabled = false;
         assert_eq!(s.effective_sfx_gain(), 0.0);
         assert_eq!(s.effective_music_gain(), 0.0);
+        assert!(!s.crosshair_static);
     }
 
     #[test]

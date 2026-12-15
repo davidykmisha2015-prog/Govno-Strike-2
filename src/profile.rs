@@ -1,15 +1,17 @@
 use crate::menu::GameState;
-use crate::settings::load_custom_image;
+use crate::settings::{load_custom_image, GameSettings};
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::ButtonState;
 use bevy::prelude::*;
-use std::path::PathBuf;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
 
 pub const MAX_NICKNAME_CHARS: usize = 24;
 pub const MAX_BIO_CHARS: usize = 120;
+pub const PROFILE_FILE_PATH: &str = "configs/profile.json";
 
 pub struct ProfilePlugin;
 
@@ -17,11 +19,13 @@ impl Plugin for ProfilePlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ProfileData>()
             .init_resource::<ProfilePickerState>()
+            .add_systems(Startup, load_saved_profile)
             .add_systems(
                 Update,
                 (poll_profile_picker, handle_profile_text_input)
                     .run_if(in_state(GameState::MainMenu)),
-            );
+            )
+            .add_systems(Update, autosave_profile_on_change);
     }
 }
 
@@ -48,10 +52,13 @@ pub struct ProfileData {
     pub avatar: Handle<Image>,
     pub default_avatar: Handle<Image>,
     pub avatar_label: String,
+    pub avatar_path: Option<PathBuf>,
     pub showcase: Option<Handle<Image>>,
     pub showcase_label: String,
+    pub showcase_path: Option<PathBuf>,
     pub background_image: Option<Handle<Image>>,
     pub background_label: String,
+    pub background_path: Option<PathBuf>,
     pub status_msg: String,
 }
 
@@ -66,11 +73,144 @@ impl FromWorld for ProfileData {
             avatar: default_avatar.clone(),
             default_avatar,
             avatar_label: "resources/default_avatar.jpg".into(),
+            avatar_path: None,
             showcase: None,
             showcase_label: "не вибрано".into(),
+            showcase_path: None,
             background_image: None,
             background_label: "колір".into(),
+            background_path: None,
             status_msg: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+struct SavedProfile {
+    nickname: String,
+    bio: String,
+    avatar_path: Option<String>,
+    showcase_path: Option<String>,
+    background_path: Option<String>,
+    bg_rgb: [f32; 3],
+}
+
+impl SavedProfile {
+    fn capture(profile: &ProfileData, settings: &GameSettings) -> Self {
+        Self {
+            nickname: profile.nickname.clone(),
+            bio: profile.bio.clone(),
+            avatar_path: profile
+                .avatar_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string()),
+            showcase_path: profile
+                .showcase_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string()),
+            background_path: profile
+                .background_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string()),
+            bg_rgb: settings.profile_bg_rgb,
+        }
+    }
+}
+
+fn load_saved_profile(
+    mut profile: ResMut<ProfileData>,
+    mut settings: ResMut<GameSettings>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let path = Path::new(PROFILE_FILE_PATH);
+    if !path.exists() {
+        return;
+    }
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(saved) = serde_json::from_str::<SavedProfile>(&raw) else {
+        warn!("Ignoring malformed {}", PROFILE_FILE_PATH);
+        return;
+    };
+
+    let nick: String = saved.nickname.chars().take(MAX_NICKNAME_CHARS).collect();
+    if !nick.trim().is_empty() {
+        profile.nickname = nick;
+    }
+    profile.bio = saved.bio.chars().take(MAX_BIO_CHARS).collect();
+    settings.profile_bg_rgb = [
+        saved.bg_rgb[0].clamp(0.0, 1.0),
+        saved.bg_rgb[1].clamp(0.0, 1.0),
+        saved.bg_rgb[2].clamp(0.0, 1.0),
+    ];
+
+    if let Some(p_str) = saved.avatar_path {
+        let p = PathBuf::from(&p_str);
+        if let Ok(img) = load_custom_image(&p) {
+            profile.avatar = images.add(img);
+            profile.avatar_label = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or(p_str);
+            profile.avatar_path = Some(p);
+        }
+    }
+    if let Some(p_str) = saved.showcase_path {
+        let p = PathBuf::from(&p_str);
+        if let Ok(img) = load_custom_image(&p) {
+            profile.showcase = Some(images.add(img));
+            profile.showcase_label = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or(p_str);
+            profile.showcase_path = Some(p);
+        }
+    }
+    if let Some(p_str) = saved.background_path {
+        let p = PathBuf::from(&p_str);
+        if let Ok(img) = load_custom_image(&p) {
+            profile.background_image = Some(images.add(img));
+            profile.background_label = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or(p_str);
+            profile.background_path = Some(p);
+        }
+    }
+}
+
+fn autosave_profile_on_change(
+    profile: Res<ProfileData>,
+    settings: Res<GameSettings>,
+    mut last_saved: Local<Option<SavedProfile>>,
+) {
+    if profile.editing != ProfileEditField::None {
+        return;
+    }
+    if !profile.is_changed() && !settings.is_changed() {
+        return;
+    }
+
+    let snapshot = SavedProfile::capture(&profile, &settings);
+    if last_saved.as_ref() == Some(&snapshot) {
+        return;
+    }
+    let is_first = last_saved.is_none();
+    *last_saved = Some(snapshot.clone());
+
+    // На першому кадрі після завантаження не перезаписуємо диск без реальних змін
+    if is_first && Path::new(PROFILE_FILE_PATH).exists() {
+        return;
+    }
+
+    let path = Path::new(PROFILE_FILE_PATH);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
+        if let Err(err) = std::fs::write(path, json) {
+            warn!("Failed to autosave profile: {}", err);
         }
     }
 }
@@ -232,17 +372,20 @@ fn poll_profile_picker(
                 ProfileImageSlot::Avatar => {
                     profile.avatar = handle;
                     profile.avatar_label = name;
-                    profile.status_msg = "Аватарку оновлено!".into();
+                    profile.avatar_path = Some(path);
+                    profile.status_msg = "Аватарку оновлено та збережено!".into();
                 }
                 ProfileImageSlot::Showcase => {
                     profile.showcase = Some(handle);
                     profile.showcase_label = name;
-                    profile.status_msg = "Картинку вліплено в профіль!".into();
+                    profile.showcase_path = Some(path);
+                    profile.status_msg = "Картинку вліплено та збережено!".into();
                 }
                 ProfileImageSlot::Background => {
                     profile.background_image = Some(handle);
                     profile.background_label = name;
-                    profile.status_msg = "Фон профілю оновлено!".into();
+                    profile.background_path = Some(path);
+                    profile.status_msg = "Фон профілю оновлено та збережено!".into();
                 }
             }
         }
@@ -298,5 +441,20 @@ mod tests {
         assert_eq!(s, "Міша_К");
         s.pop();
         assert_eq!(s, "Міша_");
+    }
+
+    #[test]
+    fn saved_profile_json_roundtrip() {
+        let p = SavedProfile {
+            nickname: "Хвх-хашник".into(),
+            bio: "Я їм бургери".into(),
+            avatar_path: Some("/tmp/ava.png".into()),
+            showcase_path: None,
+            background_path: Some("/tmp/bg.jpg".into()),
+            bg_rgb: [0.16, 0.21, 0.29],
+        };
+        let raw = serde_json::to_string(&p).expect("serialize");
+        let back: SavedProfile = serde_json::from_str(&raw).expect("deserialize");
+        assert_eq!(back, p);
     }
 }

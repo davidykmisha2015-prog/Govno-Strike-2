@@ -994,7 +994,9 @@ fn update_crosshair_and_hitmarker(
         };
     }
 
-    let spread_px = if let Ok(player) = player_query.get_single() {
+    let spread_px = if settings.crosshair_static {
+        6.5
+    } else if let Ok(player) = player_query.get_single() {
         let air = if player.grounded { 0.0 } else { 18.0 };
         let active = weapon.active();
         let extra = if active.kind == WeaponKind::UspS && !active.silenced {

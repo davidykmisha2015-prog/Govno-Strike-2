@@ -1,4 +1,12 @@
-use crate::audio::{restart_menu_music, MenuMusic, MenuMusicState, MusicPickerState};
+use crate::audio::{
+    restart_menu_music, MenuMusic, MenuMusicState, MusicPickerState, SfxPickerState, SfxSlot,
+    SoundEffects,
+};
+use crate::config::{
+    serialize_config, ConfigDialogKind, ConfigPickerState, ConfigState, AUTOEXEC_PATH,
+};
+use crate::discord_auth::DiscordAuthState;
+use crate::discord_config::rank_color;
 use crate::dummy::{DummyStats, HitboxDebugState};
 use crate::lobby::{LobbyConfig, WeaponRule};
 use crate::map::{MapId, SelectedMap};
@@ -44,6 +52,7 @@ enum MenuPage {
     Lobby,
     Settings,
     Customization,
+    SoundEffects,
     ColorPicker,
     Profile,
     Pause,
@@ -133,6 +142,12 @@ struct ProfileBgImg;
 #[derive(Component)]
 struct ProfileCardBg;
 
+#[derive(Component)]
+struct EasterEggTextBlock;
+
+#[derive(Component)]
+struct EasterEggImageNode;
+
 #[derive(Component, Clone, Copy)]
 struct TargetSwatch(ColorTarget);
 
@@ -175,6 +190,7 @@ enum MenuAction {
     OpenProfile,
     OpenSettings,
     OpenCustomization,
+    OpenSoundEffects,
     OpenColorPicker(ColorTarget, MenuPage),
     BackToMain,
     BackFromColorPicker,
@@ -188,6 +204,9 @@ enum MenuAction {
     ToggleAutoBhop,
     FovDelta(f32),
     SensDelta(f32),
+    SaveAutoexecCfg,
+    SaveAsCfg,
+    LoadCfg,
     // Кастомізація
     PickLogoFile,
     ResetLogoFile,
@@ -195,6 +214,7 @@ enum MenuAction {
     ResetMusicFile,
     ToggleHitboxes,
     ToggleNametags,
+    ToggleStaticCrosshair,
     ToggleHudFps,
     ToggleHudDummy,
     ToggleHudAmmo,
@@ -207,6 +227,11 @@ enum MenuAction {
     ToggleSnow,
     OpenHudEditor { from_pause: bool },
     ResetHudPositions,
+    // Кастомні звуки (SFX)
+    PickSfxFile(SfxSlot),
+    TestSfx(SfxSlot),
+    ResetSfx(SfxSlot),
+    ResetAllSfx,
     // Палітра кольорів
     SelectColorTarget(ColorTarget),
     PickPaletteColor([f32; 3]),
@@ -220,6 +245,9 @@ enum MenuAction {
     ClearProfileShowcase,
     SetProfileQuickBgColor([f32; 3]),
     ResetProfileBg,
+    DiscordLogin,
+    DiscordRefreshRank,
+    DiscordLogout,
 }
 
 #[derive(Component, Clone, Copy)]
@@ -235,6 +263,7 @@ enum UiButtonTag {
     AutoBhop,
     Hitboxes,
     Nametags,
+    StaticCrosshair,
     HudFps,
     HudDummy,
     HudAmmo,
@@ -257,10 +286,14 @@ enum UiTextTag {
     AutoBhop,
     Fov,
     Sens,
+    ConfigStatus,
     LogoStatus,
     MusicStatus,
     Hitboxes,
     Nametags,
+    StaticCrosshair,
+    SfxLabel(SfxSlot),
+    SfxStatus,
     Fog,
     Snow,
     PickerHex,
@@ -270,6 +303,10 @@ enum UiTextTag {
     ProfileNick,
     ProfileBio,
     ProfileStatus,
+    ProfileRankBadge,
+    DiscordHeadline,
+    DiscordSubtext,
+    DiscordLoginBtnText,
 }
 
 const BG_GRAY: Color = Color::srgb(0.46, 0.46, 0.48);
@@ -285,6 +322,10 @@ const BTN_ACTIVE_HOVER: Color = Color::srgb(0.22, 0.64, 0.34);
 const QUIT_NORMAL: Color = Color::srgb(0.34, 0.22, 0.22);
 const QUIT_HOVER: Color = Color::srgb(0.46, 0.25, 0.25);
 const QUIT_PRESSED: Color = Color::srgb(0.22, 0.15, 0.15);
+
+const DISCORD_NORMAL: Color = Color::srgb(0.35, 0.40, 0.95);
+const DISCORD_HOVER: Color = Color::srgb(0.44, 0.49, 0.98);
+const DISCORD_PRESSED: Color = Color::srgb(0.26, 0.30, 0.78);
 
 /// 24 зручні кольори (3 ряди по 8): яскраві, неонові, тілесні, тактичні та темні
 const PALETTE_COLORS: &[[f32; 3]] = &[
@@ -325,7 +366,10 @@ struct MenuReadResources<'w> {
     hitboxes: Res<'w, HitboxDebugState>,
     logo_state: Res<'w, MenuLogoState>,
     music_state: Res<'w, MenuMusicState>,
+    sounds: Res<'w, SoundEffects>,
+    cfg_state: Res<'w, ConfigState>,
     profile: Res<'w, ProfileData>,
+    discord: Res<'w, DiscordAuthState>,
     dummy_stats: Res<'w, DummyStats>,
 }
 
@@ -402,16 +446,23 @@ fn spawn_menu_page(
             res.logo_state.handle.clone(),
             res.selected_map.current,
             &res.profile,
+            &res.discord,
         ),
         MenuPage::Lobby => spawn_lobby_page(commands, font, res.selected_map.current, &res.lobby),
-        MenuPage::Settings => {
-            spawn_settings_page(commands, font, &res.settings, BG_GRAY, MenuAction::BackToMain)
-        }
+        MenuPage::Settings => spawn_settings_page(
+            commands,
+            font,
+            &res.settings,
+            &res.cfg_state,
+            BG_GRAY,
+            MenuAction::BackToMain,
+        ),
         MenuPage::Pause => spawn_pause_page(commands, font),
         MenuPage::PauseSettings => spawn_settings_page(
             commands,
             font,
             &res.settings,
+            &res.cfg_state,
             Color::srgba(0.06, 0.07, 0.09, 0.72),
             MenuAction::BackToPause,
         ),
@@ -424,6 +475,7 @@ fn spawn_menu_page(
             &res.logo_state,
             &res.music_state,
         ),
+        MenuPage::SoundEffects => spawn_sfx_page(commands, font, &res.sounds),
         MenuPage::ColorPicker => {
             spawn_color_picker_page(commands, font, picker_target, &res.settings)
         }
@@ -431,6 +483,7 @@ fn spawn_menu_page(
             commands,
             font,
             &res.profile,
+            &res.discord,
             &res.settings,
             res.dummy_stats.kills,
         ),
@@ -443,6 +496,7 @@ fn spawn_main_page(
     logo: Handle<Image>,
     current_map: MapId,
     profile: &ProfileData,
+    discord: &DiscordAuthState,
 ) {
     commands
         .spawn((
@@ -490,15 +544,47 @@ fn spawn_main_page(
                     },
                     BorderColor(Color::WHITE),
                 ));
-                badge.spawn((
-                    Text::new(profile.nickname.clone()),
-                    TextFont {
-                        font: font.clone(),
-                        font_size: 16.0,
-                        ..default()
-                    },
-                    TextColor(Color::WHITE),
-                ));
+                badge.spawn(Node {
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(2.0),
+                    ..default()
+                })
+                .with_children(|col| {
+                    col.spawn((
+                        Text::new(profile.nickname.clone()),
+                        TextFont {
+                            font: font.clone(),
+                            font_size: 16.0,
+                            ..default()
+                        },
+                        TextColor(Color::WHITE),
+                    ));
+                    let egg_active = discord.is_femboy_easter_egg();
+                    if let (true, Some(egg_img)) = (egg_active, &discord.easter_egg_image) {
+                        col.spawn((
+                            ImageNode::new(egg_img.clone()),
+                            Node {
+                                width: Val::Px(96.0),
+                                height: Val::Px(26.0),
+                                ..default()
+                            },
+                        ));
+                    } else {
+                        col.spawn((
+                            Text::new(if egg_active {
+                                "poshalochka.jpg не знайдено".into()
+                            } else {
+                                format!("Ранг: {}", discord.current_rank())
+                            }),
+                            TextFont {
+                                font: font.clone(),
+                                font_size: 12.0,
+                                ..default()
+                            },
+                            TextColor(rank_color(discord.current_rank())),
+                        ));
+                    }
+                });
             });
 
             root.spawn((
@@ -967,6 +1053,7 @@ fn spawn_settings_page(
     commands: &mut Commands,
     font: Handle<Font>,
     settings: &GameSettings,
+    cfg_state: &ConfigState,
     bg_color: Color,
     back_action: MenuAction,
 ) {
@@ -999,10 +1086,10 @@ fn spawn_settings_page(
 
             root.spawn((
                 Node {
-                    width: Val::Px(660.0),
-                    padding: UiRect::all(Val::Px(22.0)),
+                    width: Val::Px(740.0),
+                    padding: UiRect::all(Val::Px(20.0)),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(16.0),
+                    row_gap: Val::Px(13.0),
                     border: UiRect::all(Val::Px(2.0)),
                     ..default()
                 },
@@ -1170,6 +1257,51 @@ fn spawn_settings_page(
                         Some(UiTextTag::AutoBhop),
                     );
                 });
+
+                // Збереження та завантаження .cfg конфігів
+                spawn_setting_row(panel, "Конфіг (.cfg):", font.clone(), |controls| {
+                    spawn_text_button(
+                        controls,
+                        "ЗБЕРЕГТИ autoexec",
+                        font.clone(),
+                        13.0,
+                        162.0,
+                        36.0,
+                        BTN_ACTIVE,
+                        MenuAction::SaveAutoexecCfg,
+                    );
+                    spawn_text_button(
+                        controls,
+                        "ЗБЕРЕГТИ ЯК...",
+                        font.clone(),
+                        13.0,
+                        132.0,
+                        36.0,
+                        BTN_NORMAL,
+                        MenuAction::SaveAsCfg,
+                    );
+                    spawn_text_button(
+                        controls,
+                        "ЗАВАНТАЖИТИ...",
+                        font.clone(),
+                        13.0,
+                        138.0,
+                        36.0,
+                        BTN_NORMAL,
+                        MenuAction::LoadCfg,
+                    );
+                });
+
+                panel.spawn((
+                    Text::new(format_cfg_status(cfg_state)),
+                    TextFont {
+                        font: font.clone(),
+                        font_size: 12.0,
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.84, 0.92, 0.98)),
+                    UiTextTag::ConfigStatus,
+                ));
             });
 
             spawn_text_button(
@@ -1279,14 +1411,14 @@ fn spawn_customization_page(
                     UiTextTag::LogoStatus,
                 ));
 
-                // 1b. Музика в меню
-                spawn_setting_row(panel, "Музика в меню:", font.clone(), |controls| {
+                // 1b. Музика в меню + Кастомні звуки зброї (SFX)
+                spawn_setting_row(panel, "Музика та звуки (SFX):", font.clone(), |controls| {
                     spawn_text_button(
                         controls,
                         "ОБРАТИ ТРЕК...",
                         font.clone(),
                         14.0,
-                        155.0,
+                        142.0,
                         34.0,
                         BTN_NORMAL,
                         MenuAction::PickMusicFile,
@@ -1296,10 +1428,20 @@ fn spawn_customization_page(
                         "СКИНУТИ",
                         font.clone(),
                         14.0,
-                        96.0,
+                        92.0,
                         34.0,
                         QUIT_NORMAL,
                         MenuAction::ResetMusicFile,
+                    );
+                    spawn_text_button(
+                        controls,
+                        "ЗВУКИ ЗБРОЇ (SFX)...",
+                        font.clone(),
+                        14.0,
+                        182.0,
+                        34.0,
+                        BTN_ACTIVE,
+                        MenuAction::OpenSoundEffects,
                     );
                 });
 
@@ -1432,8 +1574,8 @@ fn spawn_customization_page(
                     );
                 });
 
-                // 5. Хітбокси та Nametags в одному компактному рядку
-                spawn_setting_row(panel, "Хітбокси [H] / Nametags:", font.clone(), |controls| {
+                // 5. Хітбокси, Nametag та режим прицілу (Статичний / Динамічний)
+                spawn_setting_row(panel, "Хітбокси / Nametag / Приціл:", font.clone(), |controls| {
                     let (hb_label, hb_bg) = if hitboxes.show_hitboxes {
                         ("Хітбокси: УВІМК", BTN_ACTIVE)
                     } else {
@@ -1443,8 +1585,8 @@ fn spawn_customization_page(
                         controls,
                         hb_label,
                         font.clone(),
-                        14.0,
-                        165.0,
+                        13.0,
+                        148.0,
                         36.0,
                         hb_bg,
                         MenuAction::ToggleHitboxes,
@@ -1461,13 +1603,31 @@ fn spawn_customization_page(
                         controls,
                         nt_label,
                         font.clone(),
-                        14.0,
-                        165.0,
+                        13.0,
+                        142.0,
                         36.0,
                         nt_bg,
                         MenuAction::ToggleNametags,
                         UiButtonTag::Nametags,
                         Some(UiTextTag::Nametags),
+                    );
+
+                    let (ch_label, ch_bg) = if settings.crosshair_static {
+                        ("Приціл: СТАТИЧНИЙ", BTN_ACTIVE)
+                    } else {
+                        ("Приціл: ДИНАМІЧНИЙ", BTN_NORMAL)
+                    };
+                    spawn_tagged_button(
+                        controls,
+                        ch_label,
+                        font.clone(),
+                        13.0,
+                        170.0,
+                        36.0,
+                        ch_bg,
+                        MenuAction::ToggleStaticCrosshair,
+                        UiButtonTag::StaticCrosshair,
+                        Some(UiTextTag::StaticCrosshair),
                     );
                 });
 
@@ -1577,6 +1737,187 @@ fn spawn_customization_page(
                 BTN_NORMAL,
                 MenuAction::BackToMain,
             );
+        });
+}
+
+fn spawn_sfx_page(commands: &mut Commands, font: Handle<Font>, sounds: &SoundEffects) {
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                row_gap: Val::Px(12.0),
+                ..default()
+            },
+            BackgroundColor(BG_GRAY),
+            GlobalZIndex(100),
+            MainMenuRoot,
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new("КАСТОМНІ ЗВУКИ ЗБРОЇ ТА ХІТІВ (SFX)"),
+                TextFont {
+                    font: font.clone(),
+                    font_size: 28.0,
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ));
+
+            root.spawn((
+                Node {
+                    width: Val::Px(880.0),
+                    padding: UiRect::all(Val::Px(18.0)),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(9.0),
+                    border: UiRect::all(Val::Px(2.0)),
+                    ..default()
+                },
+                BackgroundColor(PANEL_BG),
+                BorderColor(Color::srgb(0.20, 0.20, 0.22)),
+            ))
+            .with_children(|panel| {
+                for slot in SfxSlot::ALL {
+                    panel
+                        .spawn(Node {
+                            width: Val::Percent(100.0),
+                            justify_content: JustifyContent::SpaceBetween,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(10.0),
+                            ..default()
+                        })
+                        .with_children(|row| {
+                            row.spawn((
+                                Text::new(slot.label()),
+                                TextFont {
+                                    font: font.clone(),
+                                    font_size: 16.0,
+                                    ..default()
+                                },
+                                TextColor(Color::WHITE),
+                                Node {
+                                    width: Val::Px(210.0),
+                                    ..default()
+                                },
+                            ));
+
+                            row.spawn((
+                                Text::new(sounds.label_for(slot).to_string()),
+                                TextFont {
+                                    font: font.clone(),
+                                    font_size: 13.0,
+                                    ..default()
+                                },
+                                TextColor(if sounds.is_custom(slot) {
+                                    Color::srgb(0.45, 0.98, 0.55)
+                                } else {
+                                    Color::srgb(0.80, 0.84, 0.90)
+                                }),
+                                Node {
+                                    width: Val::Px(260.0),
+                                    overflow: Overflow::clip(),
+                                    ..default()
+                                },
+                                UiTextTag::SfxLabel(slot),
+                            ));
+
+                            row.spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                column_gap: Val::Px(8.0),
+                                ..default()
+                            })
+                            .with_children(|btns| {
+                                spawn_text_button(
+                                    btns,
+                                    "ТЕСТ",
+                                    font.clone(),
+                                    13.0,
+                                    72.0,
+                                    34.0,
+                                    BTN_ACTIVE,
+                                    MenuAction::TestSfx(slot),
+                                );
+                                spawn_text_button(
+                                    btns,
+                                    "ОБРАТИ...",
+                                    font.clone(),
+                                    13.0,
+                                    110.0,
+                                    34.0,
+                                    BTN_NORMAL,
+                                    MenuAction::PickSfxFile(slot),
+                                );
+                                spawn_text_button(
+                                    btns,
+                                    "СКИНУТИ",
+                                    font.clone(),
+                                    13.0,
+                                    96.0,
+                                    34.0,
+                                    QUIT_NORMAL,
+                                    MenuAction::ResetSfx(slot),
+                                );
+                            });
+                        });
+                }
+
+                panel.spawn((
+                    Text::new(sounds.status_msg.clone()),
+                    TextFont {
+                        font: font.clone(),
+                        font_size: 13.0,
+                        ..default()
+                    },
+                    TextColor(Color::srgb(0.84, 0.92, 1.0)),
+                    Node {
+                        margin: UiRect::top(Val::Px(4.0)),
+                        ..default()
+                    },
+                    UiTextTag::SfxStatus,
+                ));
+            });
+
+            root.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(14.0),
+                ..default()
+            })
+            .with_children(|row| {
+                spawn_text_button(
+                    row,
+                    "ЗБЕРЕГТИ В autoexec",
+                    font.clone(),
+                    16.0,
+                    210.0,
+                    44.0,
+                    BTN_ACTIVE,
+                    MenuAction::SaveAutoexecCfg,
+                );
+                spawn_text_button(
+                    row,
+                    "СКИНУТИ ВСІ",
+                    font.clone(),
+                    16.0,
+                    175.0,
+                    44.0,
+                    QUIT_NORMAL,
+                    MenuAction::ResetAllSfx,
+                );
+                spawn_text_button(
+                    row,
+                    "НАЗАД",
+                    font,
+                    18.0,
+                    185.0,
+                    44.0,
+                    BTN_NORMAL,
+                    MenuAction::OpenCustomization,
+                );
+            });
         });
 }
 
@@ -1870,6 +2211,7 @@ fn spawn_profile_page(
     commands: &mut Commands,
     font: Handle<Font>,
     profile: &ProfileData,
+    discord: &DiscordAuthState,
     settings: &GameSettings,
     kills: u32,
 ) {
@@ -1884,7 +2226,7 @@ fn spawn_profile_page(
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
-                row_gap: Val::Px(12.0),
+                row_gap: Val::Px(8.0),
                 ..default()
             },
             BackgroundColor(BG_GRAY),
@@ -1893,10 +2235,10 @@ fn spawn_profile_page(
         ))
         .with_children(|root| {
             root.spawn((
-                Text::new("ПРОФІЛЬ ГРАВЦЯ  (локальний)"),
+                Text::new("ПРОФІЛЬ ГРАВЦЯ"),
                 TextFont {
                     font: font.clone(),
-                    font_size: 26.0,
+                    font_size: 24.0,
                     ..default()
                 },
                 TextColor(Color::WHITE),
@@ -1905,10 +2247,10 @@ fn spawn_profile_page(
             // Картка профілю з кастомним кольором або картинкою на фоні
             root.spawn((
                 Node {
-                    width: Val::Px(840.0),
-                    padding: UiRect::all(Val::Px(20.0)),
+                    width: Val::Px(880.0),
+                    padding: UiRect::all(Val::Px(14.0)),
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(14.0),
+                    row_gap: Val::Px(10.0),
                     border: UiRect::all(Val::Px(3.0)),
                     overflow: Overflow::clip(),
                     ..default()
@@ -1937,7 +2279,138 @@ fn spawn_profile_page(
                     ProfileBgImg,
                 ));
 
-                // ВЕРХНІЙ БЛОК: Аватар + Нікнейм + Опис
+                // DISCORD OAUTH2 ПАНЕЛЬ (вхід + ранг із ролей сервера, не ламає локальний профіль)
+                card.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(12.0),
+                        border: UiRect::all(Val::Px(2.0)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.10, 0.11, 0.22, 0.86)),
+                    BorderColor(DISCORD_NORMAL),
+                ))
+                .with_children(|dc| {
+                    let egg_on =
+                        discord.is_femboy_easter_egg() && discord.easter_egg_image.is_some();
+                    let egg_handle = discord
+                        .easter_egg_image
+                        .clone()
+                        .unwrap_or_else(|| profile.default_avatar.clone());
+
+                    dc.spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        flex_grow: 1.0,
+                        row_gap: Val::Px(3.0),
+                        ..default()
+                    })
+                    .with_children(|text_col| {
+                        text_col
+                            .spawn((
+                                Node {
+                                    flex_direction: FlexDirection::Column,
+                                    row_gap: Val::Px(3.0),
+                                    display: if egg_on { Display::None } else { Display::Flex },
+                                    ..default()
+                                },
+                                EasterEggTextBlock,
+                            ))
+                            .with_children(|tc| {
+                                tc.spawn((
+                                    Text::new(format_discord_headline(discord)),
+                                    TextFont {
+                                        font: font.clone(),
+                                        font_size: 14.0,
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.75, 0.82, 1.0)),
+                                    UiTextTag::DiscordHeadline,
+                                ));
+                                tc.spawn((
+                                    Text::new(format_discord_subtext(discord)),
+                                    TextFont {
+                                        font: font.clone(),
+                                        font_size: 12.0,
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(0.88, 0.91, 0.96)),
+                                    UiTextTag::DiscordSubtext,
+                                ));
+                            });
+
+                        text_col.spawn((
+                            ImageNode::new(egg_handle.clone()),
+                            Node {
+                                width: Val::Px(260.0),
+                                height: Val::Px(46.0),
+                                display: if egg_on { Display::Flex } else { Display::None },
+                                ..default()
+                            },
+                            EasterEggImageNode,
+                        ));
+                    });
+
+                    dc.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(6.0),
+                        ..default()
+                    })
+                    .with_children(|btns| {
+                        btns.spawn((
+                            Button,
+                            Node {
+                                width: Val::Px(156.0),
+                                height: Val::Px(34.0),
+                                justify_content: JustifyContent::Center,
+                                align_items: AlignItems::Center,
+                                border: UiRect::all(Val::Px(2.0)),
+                                ..default()
+                            },
+                            BackgroundColor(DISCORD_NORMAL),
+                            BorderColor(Color::srgb(0.14, 0.14, 0.16)),
+                            MenuAction::DiscordLogin,
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                Text::new(format_discord_login_btn(discord)),
+                                TextFont {
+                                    font: font.clone(),
+                                    font_size: 13.0,
+                                    ..default()
+                                },
+                                TextColor(Color::WHITE),
+                                UiTextTag::DiscordLoginBtnText,
+                            ));
+                        });
+
+                        spawn_text_button(
+                            btns,
+                            "РАНГ",
+                            font.clone(),
+                            13.0,
+                            68.0,
+                            34.0,
+                            BTN_NORMAL,
+                            MenuAction::DiscordRefreshRank,
+                        );
+                        spawn_text_button(
+                            btns,
+                            "ВИЙТИ",
+                            font.clone(),
+                            13.0,
+                            68.0,
+                            34.0,
+                            QUIT_NORMAL,
+                            MenuAction::DiscordLogout,
+                        );
+                    });
+                });
+
+                // ВЕРХНІЙ БЛОК: Аватар + Нікнейм + Опис + Ранг
                 card.spawn((
                     Node {
                         width: Val::Percent(100.0),
@@ -2022,15 +2495,54 @@ fn spawn_profile_page(
                                 },
                                 TextColor(Color::srgb(0.80, 0.84, 0.90)),
                             ));
-                            hdr.spawn((
-                                Text::new(format!("Кілів: {}", kills)),
-                                TextFont {
-                                    font: font.clone(),
-                                    font_size: 14.0,
-                                    ..default()
-                                },
-                                TextColor(Color::srgb(1.0, 0.86, 0.30)),
-                            ));
+                            let egg_on = discord.is_femboy_easter_egg()
+                                && discord.easter_egg_image.is_some();
+                            let egg_handle = discord
+                                .easter_egg_image
+                                .clone()
+                                .unwrap_or_else(|| profile.default_avatar.clone());
+                            hdr.spawn(Node {
+                                flex_direction: FlexDirection::Row,
+                                align_items: AlignItems::Center,
+                                column_gap: Val::Px(14.0),
+                                ..default()
+                            })
+                            .with_children(|stats_row| {
+                                stats_row.spawn((
+                                    Text::new(format!("Ранг: {}", discord.current_rank())),
+                                    TextFont {
+                                        font: font.clone(),
+                                        font_size: 14.0,
+                                        ..default()
+                                    },
+                                    TextColor(rank_color(discord.current_rank())),
+                                    Node {
+                                        display: if egg_on { Display::None } else { Display::Flex },
+                                        ..default()
+                                    },
+                                    EasterEggTextBlock,
+                                    UiTextTag::ProfileRankBadge,
+                                ));
+                                stats_row.spawn((
+                                    ImageNode::new(egg_handle),
+                                    Node {
+                                        width: Val::Px(110.0),
+                                        height: Val::Px(26.0),
+                                        display: if egg_on { Display::Flex } else { Display::None },
+                                        ..default()
+                                    },
+                                    EasterEggImageNode,
+                                ));
+                                stats_row.spawn((
+                                    Text::new(format!("Кілів: {}", kills)),
+                                    TextFont {
+                                        font: font.clone(),
+                                        font_size: 14.0,
+                                        ..default()
+                                    },
+                                    TextColor(Color::srgb(1.0, 0.86, 0.30)),
+                                ));
+                            });
                         });
 
                         let nick_bg = if profile.editing == ProfileEditField::Nickname {
@@ -2397,6 +2909,49 @@ fn format_music_status(music_state: &MenuMusicState) -> String {
     }
 }
 
+fn format_cfg_status(cfg_state: &ConfigState) -> String {
+    if cfg_state.status_msg.is_empty() {
+        "autoexec.cfg у папці configs/ підхоплюється автоматично при старті гри".into()
+    } else {
+        cfg_state.status_msg.clone()
+    }
+}
+
+fn format_discord_headline(discord: &DiscordAuthState) -> String {
+    if let Some(handle) = discord.display_handle() {
+        format!("DISCORD: {}  •  Ранг: {}", handle, discord.current_rank())
+    } else {
+        format!(
+            "DISCORD-АКАУНТ  •  Ранг: {}",
+            discord.current_rank()
+        )
+    }
+}
+
+fn format_discord_subtext(discord: &DiscordAuthState) -> String {
+    if discord.is_femboy_easter_egg() && discord.easter_egg_image.is_none() {
+        return "Пасхалка <femboy> активна, але файл resources/poshalochka.jpg не знайдено!".into();
+    }
+    if !discord.status_msg.is_empty() {
+        return discord.status_msg.clone();
+    }
+    if discord.is_logged_in() {
+        "Акаунт прив'язано. Натисни «РАНГ», щоб оновити роль після тіртесту.".into()
+    } else {
+        "Дорогий користувачу! Увійди через наш Discord-сервер: буде показуватись твій ранг після тіртесту, гра з друзями та інше.".into()
+    }
+}
+
+fn format_discord_login_btn(discord: &DiscordAuthState) -> &'static str {
+    if discord.busy {
+        "ОЧІКУВАННЯ..."
+    } else if discord.is_logged_in() {
+        "ПЕРЕУВІЙТИ (DC)"
+    } else {
+        "УВІЙТИ ЧЕРЕЗ DC"
+    }
+}
+
 fn spawn_setting_row(
     parent: &mut ChildBuilder,
     label: &str,
@@ -2604,6 +3159,7 @@ fn handle_menu_escape(
         MenuPage::Pause => next_state.set(GameState::Playing),
         MenuPage::PauseSettings | MenuPage::PauseConfirmExit => *page = MenuPage::Pause,
         MenuPage::ColorPicker => *page = picker_state.return_page,
+        MenuPage::SoundEffects => *page = MenuPage::Customization,
         MenuPage::Lobby | MenuPage::Customization | MenuPage::Settings | MenuPage::Profile => {
             *page = MenuPage::Main
         }
@@ -2629,6 +3185,7 @@ fn handle_color_sliders(
                 settings.set_channel_for(picker_state.target, track.0, v);
                 if picker_state.target == ColorTarget::ProfileBg {
                     profile.background_image = None;
+                    profile.background_path = None;
                 }
             }
         }
@@ -2647,6 +3204,17 @@ fn handle_color_sliders(
 }
 
 #[derive(SystemParam)]
+struct MenuAudioMut<'w, 's> {
+    music_picker: ResMut<'w, MusicPickerState>,
+    music_state: ResMut<'w, MenuMusicState>,
+    sfx_picker: ResMut<'w, SfxPickerState>,
+    sounds: ResMut<'w, SoundEffects>,
+    cfg_state: ResMut<'w, ConfigState>,
+    cfg_picker: ResMut<'w, ConfigPickerState>,
+    music_q: Query<'w, 's, Entity, With<MenuMusic>>,
+}
+
+#[derive(SystemParam)]
 struct MenuMutState<'w, 's> {
     next_state: ResMut<'w, NextState<GameState>>,
     page: ResMut<'w, MenuPage>,
@@ -2658,11 +3226,10 @@ struct MenuMutState<'w, 's> {
     hitboxes: ResMut<'w, HitboxDebugState>,
     logo_picker: ResMut<'w, LogoPickerState>,
     logo_state: ResMut<'w, MenuLogoState>,
-    music_picker: ResMut<'w, MusicPickerState>,
-    music_state: ResMut<'w, MenuMusicState>,
+    audio: MenuAudioMut<'w, 's>,
     profile: ResMut<'w, ProfileData>,
     profile_picker: ResMut<'w, ProfilePickerState>,
-    music_q: Query<'w, 's, Entity, With<MenuMusic>>,
+    discord: ResMut<'w, DiscordAuthState>,
     exit_events: EventWriter<'w, AppExit>,
 }
 
@@ -2684,6 +3251,7 @@ fn handle_menu_buttons(
                     st.settings.set_rgb_for(st.picker_state.target, rgb);
                     if st.picker_state.target == ColorTarget::ProfileBg {
                         st.profile.background_image = None;
+                        st.profile.background_path = None;
                     }
                 }
                 Interaction::Hovered => *border = BorderColor(Color::srgb(0.95, 0.95, 0.95)),
@@ -2696,8 +3264,9 @@ fn handle_menu_buttons(
                 Interaction::Pressed => {
                     st.settings.set_rgb_for(ColorTarget::ProfileBg, rgb);
                     st.profile.background_image = None;
+                    st.profile.background_path = None;
                     st.profile.background_label = "колір".into();
-                    st.profile.status_msg = "Колір фону оновлено!".into();
+                    st.profile.status_msg = "Колір фону оновлено та збережено!".into();
                 }
                 Interaction::Hovered => *border = BorderColor(Color::srgb(0.3, 1.0, 0.4)),
                 Interaction::None => *border = BorderColor(Color::WHITE),
@@ -2718,12 +3287,20 @@ fn handle_menu_buttons(
                 | MenuAction::ClearProfileShowcase
                 | MenuAction::ResetProfileBg
                 | MenuAction::ResetHudPositions
+                | MenuAction::ResetSfx(_)
+                | MenuAction::ResetAllSfx
+                | MenuAction::DiscordLogout
         ) || (matches!(action, MenuAction::ToggleSound) && !st.settings.sound_enabled);
+
+        let is_discord_btn = matches!(action, MenuAction::DiscordLogin);
 
         let is_active = match *action {
             MenuAction::OpenLobby
             | MenuAction::StartLobbyMatch
             | MenuAction::ResumeGame
+            | MenuAction::OpenSoundEffects
+            | MenuAction::TestSfx(_)
+            | MenuAction::SaveAutoexecCfg
             | MenuAction::OpenHudEditor { from_pause: false } => true,
             MenuAction::SelectMap(m) => st.selected_map.current == m,
             MenuAction::SelectWeaponRule(r) => st.lobby.weapon_rule == r,
@@ -2736,6 +3313,7 @@ fn handle_menu_buttons(
             MenuAction::ToggleAutoBhop => st.settings.auto_bhop,
             MenuAction::ToggleHitboxes => st.hitboxes.show_hitboxes,
             MenuAction::ToggleNametags => st.settings.show_nametags,
+            MenuAction::ToggleStaticCrosshair => st.settings.crosshair_static,
             MenuAction::ToggleHudFps => st.settings.hud_show_fps,
             MenuAction::ToggleHudDummy => st.settings.hud_show_dummy,
             MenuAction::ToggleHudAmmo => st.settings.hud_show_ammo,
@@ -2752,7 +3330,13 @@ fn handle_menu_buttons(
 
         match *interaction {
             Interaction::Pressed => {
-                *bg = BackgroundColor(if is_danger { QUIT_PRESSED } else { BTN_PRESSED });
+                *bg = BackgroundColor(if is_discord_btn {
+                    DISCORD_PRESSED
+                } else if is_danger {
+                    QUIT_PRESSED
+                } else {
+                    BTN_PRESSED
+                });
                 if !matches!(action, MenuAction::EditNickname | MenuAction::EditBio) {
                     st.profile.editing = ProfileEditField::None;
                 }
@@ -2783,6 +3367,7 @@ fn handle_menu_buttons(
                     MenuAction::OpenProfile => *st.page = MenuPage::Profile,
                     MenuAction::OpenSettings => *st.page = MenuPage::Settings,
                     MenuAction::OpenCustomization => *st.page = MenuPage::Customization,
+                    MenuAction::OpenSoundEffects => *st.page = MenuPage::SoundEffects,
                     MenuAction::OpenColorPicker(target, return_page) => {
                         st.picker_state.target = target;
                         st.picker_state.return_page = return_page;
@@ -2803,6 +3388,53 @@ fn handle_menu_buttons(
                     MenuAction::ToggleAutoBhop => st.settings.auto_bhop = !st.settings.auto_bhop,
                     MenuAction::FovDelta(d) => st.settings.adjust_fov(d),
                     MenuAction::SensDelta(d) => st.settings.adjust_sensitivity(d),
+                    MenuAction::SaveAutoexecCfg => {
+                        let path = std::path::Path::new(AUTOEXEC_PATH);
+                        if let Some(parent) = path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let sfx_paths: Vec<(SfxSlot, &std::path::Path)> = SfxSlot::ALL
+                            .into_iter()
+                            .filter_map(|slot| {
+                                st.audio.sounds.custom_path_for(slot).map(|p| (slot, p))
+                            })
+                            .collect();
+                        let text = serialize_config(
+                            &st.settings,
+                            &st.selected_map,
+                            &st.lobby,
+                            &st.hitboxes,
+                            &st.profile,
+                            st.logo_state.custom_path.as_deref(),
+                            st.audio.music_state.custom_path.as_deref(),
+                            &sfx_paths,
+                        );
+                        match std::fs::write(path, text) {
+                            Ok(()) => {
+                                st.audio.cfg_state.last_file = AUTOEXEC_PATH.into();
+                                st.audio.cfg_state.status_msg =
+                                    format!("Збережено {} (автозавантаження увімкнено!)", AUTOEXEC_PATH);
+                                st.audio.sounds.status_msg =
+                                    format!("Звуки збережено в {}", AUTOEXEC_PATH);
+                            }
+                            Err(e) => {
+                                st.audio.cfg_state.status_msg = format!("Помилка збереження: {}", e);
+                            }
+                        }
+                    }
+                    MenuAction::SaveAsCfg => {
+                        if !st.audio.cfg_picker.is_busy() {
+                            st.audio.cfg_state.status_msg =
+                                "Обери куди зберегти .cfg файл...".into();
+                            st.audio.cfg_picker.open_dialog(ConfigDialogKind::SaveAs);
+                        }
+                    }
+                    MenuAction::LoadCfg => {
+                        if !st.audio.cfg_picker.is_busy() {
+                            st.audio.cfg_state.status_msg = "Обери .cfg файл для завантаження...".into();
+                            st.audio.cfg_picker.open_dialog(ConfigDialogKind::Load);
+                        }
+                    }
                     MenuAction::PickLogoFile => {
                         if !st.logo_picker.is_busy() {
                             st.logo_state.status_msg =
@@ -2813,20 +3445,29 @@ fn handle_menu_buttons(
                     MenuAction::ResetLogoFile => {
                         st.logo_state.handle = st.logo_state.default_handle.clone();
                         st.logo_state.file_label = "resources/logo.png".into();
+                        st.logo_state.custom_path = None;
                         st.logo_state.status_msg = "Скинуто на стандартну картинку".into();
                     }
                     MenuAction::PickMusicFile => {
-                        if !st.music_picker.is_busy() {
-                            st.music_state.status_msg =
+                        if !st.audio.music_picker.is_busy() {
+                            st.audio.music_state.status_msg =
                                 "Обери аудіофайл у вікні вибору...".into();
-                            st.music_picker.open_dialog();
+                            st.audio.music_picker.open_dialog();
                         }
                     }
                     MenuAction::ResetMusicFile => {
-                        st.music_state.handle = st.music_state.default_handle.clone();
-                        st.music_state.file_label = st.music_state.default_label.clone();
-                        st.music_state.status_msg = "Скинуто на стандартний трек".into();
-                        restart_menu_music(&mut commands, &st.music_state, &st.settings, &st.music_q);
+                        st.audio.music_state.handle =
+                            st.audio.music_state.default_handle.clone();
+                        st.audio.music_state.file_label =
+                            st.audio.music_state.default_label.clone();
+                        st.audio.music_state.custom_path = None;
+                        st.audio.music_state.status_msg = "Скинуто на стандартний трек".into();
+                        restart_menu_music(
+                            &mut commands,
+                            &st.audio.music_state,
+                            &st.settings,
+                            &st.audio.music_q,
+                        );
                     }
                     MenuAction::ToggleHitboxes => {
                         st.hitboxes.show_hitboxes = !st.hitboxes.show_hitboxes
@@ -2834,6 +3475,24 @@ fn handle_menu_buttons(
                     MenuAction::ToggleNametags => {
                         st.settings.show_nametags = !st.settings.show_nametags
                     }
+                    MenuAction::ToggleStaticCrosshair => {
+                        st.settings.crosshair_static = !st.settings.crosshair_static
+                    }
+                    MenuAction::PickSfxFile(slot) => {
+                        if !st.audio.sfx_picker.is_busy() {
+                            st.audio.sounds.status_msg = format!(
+                                "Обери аудіофайл для '{}' у вікні вибору...",
+                                slot.label()
+                            );
+                            st.audio.sfx_picker.open_dialog(slot);
+                        }
+                    }
+                    MenuAction::TestSfx(slot) => {
+                        let handle = st.audio.sounds.handle_for(slot);
+                        commands.spawn((AudioPlayer::new(handle), PlaybackSettings::DESPAWN));
+                    }
+                    MenuAction::ResetSfx(slot) => st.audio.sounds.reset_slot(slot),
+                    MenuAction::ResetAllSfx => st.audio.sounds.reset_all(),
                     MenuAction::ToggleHudFps => {
                         st.settings.hud_show_fps = !st.settings.hud_show_fps
                     }
@@ -2885,24 +3544,32 @@ fn handle_menu_buttons(
                     MenuAction::ResetProfileAvatar => {
                         st.profile.avatar = st.profile.default_avatar.clone();
                         st.profile.avatar_label = "resources/default_avatar.jpg".into();
-                        st.profile.status_msg = "Аватарку скинуто".into();
+                        st.profile.avatar_path = None;
+                        st.profile.status_msg = "Аватарку скинуто та збережено".into();
                     }
                     MenuAction::ClearProfileShowcase => {
                         st.profile.showcase = None;
                         st.profile.showcase_label = "не вибрано".into();
+                        st.profile.showcase_path = None;
                         st.profile.status_msg = "Картинку в профілі прибрано".into();
                     }
                     MenuAction::ResetProfileBg => {
                         st.profile.background_image = None;
                         st.profile.background_label = "колір".into();
+                        st.profile.background_path = None;
                         st.settings.reset_color_for(ColorTarget::ProfileBg);
                         st.profile.status_msg = "Фон профілю скинуто".into();
                     }
+                    MenuAction::DiscordLogin => st.discord.start_login(),
+                    MenuAction::DiscordRefreshRank => st.discord.refresh_rank(),
+                    MenuAction::DiscordLogout => st.discord.logout(),
                     MenuAction::PickPaletteColor(_) | MenuAction::SetProfileQuickBgColor(_) => {}
                 }
             }
             Interaction::Hovered => {
-                *bg = BackgroundColor(if is_danger {
+                *bg = BackgroundColor(if is_discord_btn {
+                    DISCORD_HOVER
+                } else if is_danger {
                     QUIT_HOVER
                 } else if is_active {
                     BTN_ACTIVE_HOVER
@@ -2911,7 +3578,9 @@ fn handle_menu_buttons(
                 });
             }
             Interaction::None => {
-                *bg = BackgroundColor(if is_danger {
+                *bg = BackgroundColor(if is_discord_btn {
+                    DISCORD_NORMAL
+                } else if is_danger {
                     QUIT_NORMAL
                 } else if is_active {
                     BTN_ACTIVE
@@ -2934,6 +3603,7 @@ struct ProfileUiQueries<'w, 's> {
             Without<MenuLogoImage>,
             Without<ProfileShowcaseImg>,
             Without<ProfileBgImg>,
+            Without<EasterEggImageNode>,
         ),
     >,
     showcase_q: Query<
@@ -2946,6 +3616,7 @@ struct ProfileUiQueries<'w, 's> {
             Without<ProfileAvatarImg>,
             Without<ProfileBgImg>,
             Without<ProfileShowcasePlaceholder>,
+            Without<EasterEggImageNode>,
         ),
     >,
     showcase_ph_q: Query<
@@ -2968,6 +3639,7 @@ struct ProfileUiQueries<'w, 's> {
             Without<ProfileAvatarImg>,
             Without<ProfileShowcaseImg>,
             Without<ProfileShowcasePlaceholder>,
+            Without<EasterEggImageNode>,
         ),
     >,
     card_bg_q: Query<
@@ -2979,6 +3651,32 @@ struct ProfileUiQueries<'w, 's> {
             Without<UiButtonTag>,
             Without<TargetSwatch>,
             Without<ActiveColorPreview>,
+        ),
+    >,
+    egg_text_q: Query<
+        'w,
+        's,
+        &'static mut Node,
+        (
+            With<EasterEggTextBlock>,
+            Without<EasterEggImageNode>,
+            Without<SliderFill>,
+            Without<VolumeSliderFill>,
+        ),
+    >,
+    egg_img_q: Query<
+        'w,
+        's,
+        (&'static mut Node, &'static mut ImageNode),
+        (
+            With<EasterEggImageNode>,
+            Without<EasterEggTextBlock>,
+            Without<SliderFill>,
+            Without<VolumeSliderFill>,
+            Without<MenuLogoImage>,
+            Without<ProfileAvatarImg>,
+            Without<ProfileShowcaseImg>,
+            Without<ProfileBgImg>,
         ),
     >,
 }
@@ -2995,7 +3693,7 @@ fn sync_menu_ui(
             Without<ProfileCardBg>,
         ),
     >,
-    mut text_q: Query<(&UiTextTag, &mut Text)>,
+    mut text_q: Query<(&UiTextTag, &mut Text, &mut TextColor)>,
     mut logo_img_q: Query<
         &mut ImageNode,
         (
@@ -3003,6 +3701,7 @@ fn sync_menu_ui(
             Without<ProfileAvatarImg>,
             Without<ProfileShowcaseImg>,
             Without<ProfileBgImg>,
+            Without<EasterEggImageNode>,
         ),
     >,
     mut target_swatch_q: Query<
@@ -3022,8 +3721,22 @@ fn sync_menu_ui(
             Without<ProfileCardBg>,
         ),
     >,
-    mut slider_fill_q: Query<(&SliderFill, &mut Node), Without<VolumeSliderFill>>,
-    mut vol_fill_q: Query<(&VolumeSliderFill, &mut Node), Without<SliderFill>>,
+    mut slider_fill_q: Query<
+        (&SliderFill, &mut Node),
+        (
+            Without<VolumeSliderFill>,
+            Without<EasterEggTextBlock>,
+            Without<EasterEggImageNode>,
+        ),
+    >,
+    mut vol_fill_q: Query<
+        (&VolumeSliderFill, &mut Node),
+        (
+            Without<SliderFill>,
+            Without<EasterEggTextBlock>,
+            Without<EasterEggImageNode>,
+        ),
+    >,
     mut prof_ui: ProfileUiQueries,
 ) {
     if !res.settings.is_changed()
@@ -3033,7 +3746,10 @@ fn sync_menu_ui(
         && !res.hitboxes.is_changed()
         && !res.logo_state.is_changed()
         && !res.music_state.is_changed()
+        && !res.sounds.is_changed()
+        && !res.cfg_state.is_changed()
         && !res.profile.is_changed()
+        && !res.discord.is_changed()
     {
         return;
     }
@@ -3120,6 +3836,13 @@ fn sync_menu_ui(
                     BTN_NORMAL
                 }
             }
+            UiButtonTag::StaticCrosshair => {
+                if settings.crosshair_static {
+                    BTN_ACTIVE
+                } else {
+                    BTN_NORMAL
+                }
+            }
             UiButtonTag::HudFps => {
                 if settings.hud_show_fps {
                     BTN_ACTIVE
@@ -3201,7 +3924,7 @@ fn sync_menu_ui(
         *bg = BackgroundColor(color);
     }
 
-    for (tag, mut text) in &mut text_q {
+    for (tag, mut text, mut text_color) in &mut text_q {
         text.0 = match *tag {
             UiTextTag::Bob => if settings.camera_bob { "УВІМК" } else { "ВИМК" }.into(),
             UiTextTag::Sound => if settings.sound_enabled { "УВІМК" } else { "ВИМК" }.into(),
@@ -3210,6 +3933,7 @@ fn sync_menu_ui(
             UiTextTag::AutoBhop => if settings.auto_bhop { "УВІМК" } else { "ВИМК" }.into(),
             UiTextTag::Fov => format!("{:.0}°", settings.fov_degrees),
             UiTextTag::Sens => format!("{:.1}", settings.sensitivity),
+            UiTextTag::ConfigStatus => format_cfg_status(&res.cfg_state),
             UiTextTag::LogoStatus => format_logo_status(&res.logo_state),
             UiTextTag::MusicStatus => format_music_status(&res.music_state),
             UiTextTag::Hitboxes => if res.hitboxes.show_hitboxes {
@@ -3224,6 +3948,21 @@ fn sync_menu_ui(
                 "Nametag: ВИМК"
             }
             .into(),
+            UiTextTag::StaticCrosshair => if settings.crosshair_static {
+                "Приціл: СТАТИЧНИЙ"
+            } else {
+                "Приціл: ДИНАМІЧНИЙ"
+            }
+            .into(),
+            UiTextTag::SfxLabel(slot) => {
+                text_color.0 = if res.sounds.is_custom(slot) {
+                    Color::srgb(0.45, 0.98, 0.55)
+                } else {
+                    Color::srgb(0.80, 0.84, 0.90)
+                };
+                res.sounds.label_for(slot).to_string()
+            }
+            UiTextTag::SfxStatus => res.sounds.status_msg.clone(),
             UiTextTag::Fog => format!("Туман: {}", settings.fog_mode.label()),
             UiTextTag::Snow => if settings.snow_enabled {
                 "Snow (Сніг): УВІМК"
@@ -3244,6 +3983,13 @@ fn sync_menu_ui(
                 res.profile.editing == ProfileEditField::Bio,
             ),
             UiTextTag::ProfileStatus => res.profile.status_msg.clone(),
+            UiTextTag::ProfileRankBadge => {
+                text_color.0 = rank_color(res.discord.current_rank());
+                format!("Ранг: {}", res.discord.current_rank())
+            }
+            UiTextTag::DiscordHeadline => format_discord_headline(&res.discord),
+            UiTextTag::DiscordSubtext => format_discord_subtext(&res.discord),
+            UiTextTag::DiscordLoginBtnText => format_discord_login_btn(&res.discord).into(),
         };
     }
 
@@ -3306,5 +4052,17 @@ fn sync_menu_ui(
     if let Ok(mut card_bg) = prof_ui.card_bg_q.get_single_mut() {
         let c = settings.profile_bg_rgb;
         *card_bg = BackgroundColor(Color::srgb(c[0], c[1], c[2]));
+    }
+
+    // Живе перемикання пасхалки <femboy> -> resources/poshalochka.jpg
+    let egg_on = res.discord.is_femboy_easter_egg() && res.discord.easter_egg_image.is_some();
+    for mut node in &mut prof_ui.egg_text_q {
+        node.display = if egg_on { Display::None } else { Display::Flex };
+    }
+    for (mut node, mut img) in &mut prof_ui.egg_img_q {
+        node.display = if egg_on { Display::Flex } else { Display::None };
+        if let Some(ref handle) = res.discord.easter_egg_image {
+            img.image = handle.clone();
+        }
     }
 }
