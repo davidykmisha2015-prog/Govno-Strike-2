@@ -1,0 +1,133 @@
+name: Build & Release (Windows + Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows x64 (.exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release binary (.exe with GameLogo.png icon)
+        run: cargo build --release
+
+      - name: Package Windows ZIP
+        shell: pwsh
+        run: |
+          $stage = "dist/Govno-Strike-2-Windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/release/govno-strike-2.exe" "$stage/govno-strike-2.exe"
+          Copy-Item -Recurse "resources" "$stage/resources"
+          Copy-Item "README.md" "$stage/README.md"
+          if (Test-Path "README.en.md") { Copy-Item "README.en.md" "$stage/README.en.md" }
+          Compress-Archive -Path $stage -DestinationPath "dist/Govno-Strike-2-Windows-x64.zip" -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Govno-Strike-2-Windows-x64
+          path: dist/Govno-Strike-2-Windows-x64.zip
+
+  build-linux:
+    name: Linux x64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config clang lld \
+            libasound2-dev libudev-dev \
+            libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
+            libwayland-dev libxkbcommon-dev
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit tests
+        run: cargo test
+
+      - name: Build release binary
+        run: cargo build --release
+
+      - name: Package Linux tar.gz
+        run: |
+          STAGE="dist/Govno-Strike-2-Linux-x64"
+          mkdir -p "$STAGE"
+          cp target/release/govno-strike-2 "$STAGE/govno-strike-2"
+          strip "$STAGE/govno-strike-2"
+          cp -r resources "$STAGE/resources"
+          cp README.md "$STAGE/README.md"
+          [ -f README.en.md ] && cp README.en.md "$STAGE/README.en.md" || true
+          cat > "$STAGE/install-desktop-icon.sh" << 'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          GAME_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          APP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+          mkdir -p "$APP_DIR"
+          cat > "$APP_DIR/govno-strike-2.desktop" <<DESKTOP
+          [Desktop Entry]
+          Type=Application
+          Name=Govno-Strike 2
+          Comment=3D FPS on Rust + Bevy
+          Exec="$GAME_DIR/govno-strike-2"
+          Path=$GAME_DIR
+          Icon=$GAME_DIR/resources/GameLogo.png
+          Categories=Game;ActionGame;
+          Terminal=false
+          DESKTOP
+          chmod +x "$APP_DIR/govno-strike-2.desktop"
+          echo "Ярлик Govno-Strike 2 створено з іконкою GameLogo.png!"
+          EOF
+          chmod +x "$STAGE/govno-strike-2" "$STAGE/install-desktop-icon.sh"
+          tar -czf dist/Govno-Strike-2-Linux-x64.tar.gz -C dist Govno-Strike-2-Linux-x64
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Govno-Strike-2-Linux-x64
+          path: dist/Govno-Strike-2-Linux-x64.tar.gz
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-files/Govno-Strike-2-Windows-x64.zip
+            release-files/Govno-Strike-2-Linux-x64.tar.gz

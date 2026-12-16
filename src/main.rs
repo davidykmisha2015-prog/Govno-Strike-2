@@ -1,9 +1,12 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod audio;
 mod buy_menu;
 mod config;
 mod discord_auth;
 mod discord_config;
 mod dummy;
+mod file_dialog;
 mod hud;
 mod lobby;
 mod map;

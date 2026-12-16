@@ -1,4 +1,5 @@
 use crate::audio::MenuMusic;
+use crate::file_dialog::{pick_open_file, FileFilterKind};
 use crate::player::PlayerCamera;
 use crate::weapon::WeaponState;
 use bevy::audio::{AudioSink, AudioSinkPlayback, GlobalVolume, Volume};
@@ -7,7 +8,6 @@ use bevy::prelude::*;
 use bevy::render::camera::SubCameraView;
 use bevy::render::render_asset::RenderAssetUsages;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
 
@@ -432,50 +432,14 @@ impl LogoPickerState {
         self.receiver = Some(Mutex::new(rx));
 
         std::thread::spawn(move || {
-            let picked = pick_image_file_linux();
+            let picked = pick_open_file(
+                "Обери картинку для меню Govno-Strike 2",
+                FileFilterKind::Image,
+                None,
+            );
             let _ = tx.send(picked);
         });
     }
-}
-
-fn pick_image_file_linux() -> Option<PathBuf> {
-    // 1. Спробуємо zenity (встановлений на CachyOS)
-    if let Ok(output) = Command::new("zenity")
-        .args([
-            "--file-selection",
-            "--title=Обери картинку для меню Govno-Strike 2",
-            "--file-filter=Картинки (PNG, JPG, WEBP) | *.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP",
-            "--file-filter=Усі файли | *",
-        ])
-        .output()
-    {
-        if output.status.success() {
-            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
-        }
-        return None;
-    }
-
-    // 2. Fallback на kdialog (KDE)
-    if let Ok(output) = Command::new("kdialog")
-        .args([
-            "--getopenfilename",
-            ".",
-            "*.png *.jpg *.jpeg *.webp|Images",
-        ])
-        .output()
-    {
-        if output.status.success() {
-            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
-        }
-    }
-
-    None
 }
 
 impl FromWorld for MenuLogoState {

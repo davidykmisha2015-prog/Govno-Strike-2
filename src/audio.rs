@@ -1,10 +1,10 @@
+use crate::file_dialog::{pick_open_file, FileFilterKind};
 use crate::menu::GameState;
 use crate::settings::GameSettings;
 use bevy::audio::{AudioSource, Decodable, Volume};
 use bevy::prelude::*;
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 
@@ -85,7 +85,7 @@ impl SfxPickerState {
 
         let title = format!("Обери звук для: {}", slot.label());
         std::thread::spawn(move || {
-            let picked = pick_audio_file_linux(&title);
+            let picked = pick_open_file(&title, FileFilterKind::Audio, None);
             let _ = tx.send((slot, picked));
         });
     }
@@ -149,49 +149,14 @@ impl MusicPickerState {
         self.receiver = Some(Mutex::new(rx));
 
         std::thread::spawn(move || {
-            let picked = pick_audio_file_linux("Обери музику для меню Govno-Strike 2");
+            let picked = pick_open_file(
+                "Обери музику для меню Govno-Strike 2",
+                FileFilterKind::Audio,
+                None,
+            );
             let _ = tx.send(picked);
         });
     }
-}
-
-fn pick_audio_file_linux(title: &str) -> Option<PathBuf> {
-    let title_arg = format!("--title={}", title);
-    if let Ok(output) = Command::new("zenity")
-        .args([
-            "--file-selection",
-            &title_arg,
-            "--file-filter=Аудіо (MP3, OGG, WAV) | *.mp3 *.ogg *.wav *.MP3 *.OGG *.WAV",
-            "--file-filter=Усі файли | *",
-        ])
-        .output()
-    {
-        if output.status.success() {
-            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
-        }
-        return None;
-    }
-
-    if let Ok(output) = Command::new("kdialog")
-        .args([
-            "--getopenfilename",
-            ".",
-            "*.mp3 *.ogg *.wav|Audio",
-        ])
-        .output()
-    {
-        if output.status.success() {
-            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
-        }
-    }
-
-    None
 }
 
 pub fn load_custom_audio(path: &Path) -> Result<AudioSource, String> {

@@ -1,3 +1,4 @@
+use crate::file_dialog::{pick_open_file, FileFilterKind};
 use crate::menu::GameState;
 use crate::settings::{load_custom_image, GameSettings};
 use bevy::input::keyboard::{Key, KeyboardInput};
@@ -5,7 +6,6 @@ use bevy::input::ButtonState;
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
 
@@ -279,48 +279,10 @@ impl ProfilePickerState {
         };
 
         std::thread::spawn(move || {
-            let picked = pick_profile_image_linux(title);
+            let picked = pick_open_file(title, FileFilterKind::Image, None);
             let _ = tx.send((slot, picked));
         });
     }
-}
-
-fn pick_profile_image_linux(title: &str) -> Option<PathBuf> {
-    if let Ok(output) = Command::new("zenity")
-        .args([
-            "--file-selection",
-            &format!("--title={}", title),
-            "--file-filter=Картинки (PNG, JPG, WEBP) | *.png *.jpg *.jpeg *.webp *.PNG *.JPG *.JPEG *.WEBP",
-            "--file-filter=Усі файли | *",
-        ])
-        .output()
-    {
-        if output.status.success() {
-            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
-        }
-        return None;
-    }
-
-    if let Ok(output) = Command::new("kdialog")
-        .args([
-            "--getopenfilename",
-            ".",
-            "*.png *.jpg *.jpeg *.webp|Images",
-        ])
-        .output()
-    {
-        if output.status.success() {
-            let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !s.is_empty() {
-                return Some(PathBuf::from(s));
-            }
-        }
-    }
-
-    None
 }
 
 fn poll_profile_picker(

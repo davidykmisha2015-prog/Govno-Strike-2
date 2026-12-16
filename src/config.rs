@@ -2,6 +2,7 @@ use crate::audio::{
     load_custom_audio, restart_menu_music, MenuMusic, MenuMusicState, SfxSlot, SoundEffects,
 };
 use crate::dummy::HitboxDebugState;
+use crate::file_dialog::{pick_open_file, pick_save_file, FileFilterKind};
 use crate::lobby::{LobbyConfig, WeaponRule};
 use crate::map::{MapId, SelectedMap};
 use crate::menu::GameState;
@@ -14,7 +15,6 @@ use bevy::audio::AudioSource;
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Mutex;
 
@@ -63,81 +63,25 @@ impl ConfigPickerState {
         self.receiver = Some(Mutex::new(rx));
 
         std::thread::spawn(move || {
-            let picked = pick_cfg_file_linux(kind);
+            let picked = match kind {
+                ConfigDialogKind::SaveAs => {
+                    let default_path = format!("{}/my_config.cfg", CONFIGS_DIR);
+                    pick_save_file(
+                        "Зберегти конфіг Govno-Strike 2 (.cfg)",
+                        FileFilterKind::Config,
+                        &default_path,
+                    )
+                    .map(ensure_cfg_extension)
+                }
+                ConfigDialogKind::Load => pick_open_file(
+                    "Завантажити конфіг Govno-Strike 2 (.cfg)",
+                    FileFilterKind::Config,
+                    Some(CONFIGS_DIR),
+                ),
+            };
             let _ = tx.send((kind, picked));
         });
     }
-}
-
-fn pick_cfg_file_linux(kind: ConfigDialogKind) -> Option<PathBuf> {
-    let default_path = format!("{}/my_config.cfg", CONFIGS_DIR);
-    match kind {
-        ConfigDialogKind::SaveAs => {
-            if let Ok(output) = Command::new("zenity")
-                .args([
-                    "--file-selection",
-                    "--save",
-                    "--confirm-overwrite",
-                    "--title=Зберегти конфіг Govno-Strike 2 (.cfg)",
-                    &format!("--filename={}", default_path),
-                    "--file-filter=Конфіг GS2 (*.cfg) | *.cfg *.CFG",
-                    "--file-filter=Усі файли | *",
-                ])
-                .output()
-            {
-                if output.status.success() {
-                    let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !s.is_empty() {
-                        return Some(ensure_cfg_extension(PathBuf::from(s)));
-                    }
-                }
-                return None;
-            }
-            if let Ok(output) = Command::new("kdialog")
-                .args(["--getsavefilename", &default_path, "*.cfg|GS2 Config"])
-                .output()
-            {
-                if output.status.success() {
-                    let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !s.is_empty() {
-                        return Some(ensure_cfg_extension(PathBuf::from(s)));
-                    }
-                }
-            }
-        }
-        ConfigDialogKind::Load => {
-            if let Ok(output) = Command::new("zenity")
-                .args([
-                    "--file-selection",
-                    "--title=Завантажити конфіг Govno-Strike 2 (.cfg)",
-                    &format!("--filename={}/", CONFIGS_DIR),
-                    "--file-filter=Конфіг GS2 (*.cfg) | *.cfg *.CFG",
-                    "--file-filter=Усі файли | *",
-                ])
-                .output()
-            {
-                if output.status.success() {
-                    let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !s.is_empty() {
-                        return Some(PathBuf::from(s));
-                    }
-                }
-                return None;
-            }
-            if let Ok(output) = Command::new("kdialog")
-                .args(["--getopenfilename", CONFIGS_DIR, "*.cfg|GS2 Config"])
-                .output()
-            {
-                if output.status.success() {
-                    let s = String::from_utf8_lossy(&output.stdout).trim().to_string();
-                    if !s.is_empty() {
-                        return Some(PathBuf::from(s));
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 fn ensure_cfg_extension(mut path: PathBuf) -> PathBuf {
