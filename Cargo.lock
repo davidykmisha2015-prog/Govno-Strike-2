@@ -2361,10 +2361,12 @@ dependencies = [
  "base64 0.22.1",
  "bevy",
  "getrandom 0.2.17",
+ "image",
  "serde",
  "serde_json",
  "sha2",
  "ureq",
+ "winit",
 ]
 
 [[package]]

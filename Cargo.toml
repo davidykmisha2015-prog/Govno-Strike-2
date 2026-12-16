@@ -11,6 +11,8 @@ base64 = "0.22"
 getrandom = "0.2"
 sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls", "json"] }
+winit = { version = "0.30", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 # Швидкий dev-білд: залежності (Bevy) оптимізуються на максимум для високого FPS,
 # а наш код компілюється швидко для миттєвих правок.
