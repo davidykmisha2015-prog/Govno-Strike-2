@@ -35,6 +35,9 @@ cargo build --release
 
 > Keep the `resources/` folder next to the binary (contains the font, menu logo, default avatar, game icon, and menu music).
 
+## WARNING!
+Building may create a total crash of your machine, be careful ;3
+
 ## Tests
 
 ```bash
